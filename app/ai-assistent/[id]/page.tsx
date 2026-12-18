@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
@@ -23,6 +24,7 @@ function ConversationSection({
   const conversation = useConversation();
 
   const [starting, setStarting] = useState(false);
+  const [ending, setEnding] = useState(false);
   const [error, setError] = useState("");
 
   const startConversation = async () => {
@@ -31,32 +33,44 @@ function ConversationSection({
       setStarting(true);
 
       console.log("Starting conversation...");
-      console.log(
-        "Agent ID:",
-        assistant.elevenLabsAgentId
-      );
+      console.log("Agent ID:", assistant.elevenLabsAgentId);
 
+      // Check Agent ID
+      if (!assistant.elevenLabsAgentId) {
+        throw new Error(
+          "ElevenLabs Agent ID missing. Please create an assistant first."
+        );
+      }
+
+      // Check microphone support
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          "Microphone is not supported. Please use Chrome."
+        );
+      }
+
+      // Request microphone permission
       await navigator.mediaDevices.getUserMedia({
         audio: true,
       });
 
       console.log("Microphone permission granted");
 
+      // Start ElevenLabs conversation
       await conversation.startSession({
         agentId: assistant.elevenLabsAgentId,
       });
 
-      console.log("Conversation started");
+      console.log("Conversation started successfully");
 
     } catch (error) {
-      console.error(
-        "Start conversation error:",
-        error
-      );
+      console.error("Start conversation error:", error);
 
-      setError(
-        "Conversation start nahi ho payi. Browser microphone permission check karo."
-      );
+      if (error instanceof Error) {
+        setError(error.message);
+      } else {
+        setError(String(error));
+      }
     } finally {
       setStarting(false);
     }
@@ -64,14 +78,23 @@ function ConversationSection({
 
   const endConversation = async () => {
     try {
+      setError("");
+      setEnding(true);
+
       await conversation.endSession();
 
-      console.log("Conversation ended");
+      console.log("Conversation ended successfully");
+
     } catch (error) {
-      console.error(
-        "End conversation error:",
-        error
-      );
+      console.error("End conversation error:", error);
+
+      if (error instanceof Error) {
+        setError(error.message);
+      } else {
+        setError(String(error));
+      }
+    } finally {
+      setEnding(false);
     }
   };
 
@@ -86,12 +109,13 @@ function ConversationSection({
         Talk directly with your AI Assistant.
       </p>
 
-      <div className="flex gap-4">
+      <div className="flex gap-4 flex-wrap">
 
         <button
           onClick={startConversation}
           disabled={
             starting ||
+            ending ||
             conversation.status === "connected"
           }
           className="bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white px-6 py-3 rounded-lg font-semibold"
@@ -106,16 +130,17 @@ function ConversationSection({
         <button
           onClick={endConversation}
           disabled={
+            ending ||
             conversation.status !== "connected"
           }
           className="bg-red-600 hover:bg-red-700 disabled:bg-gray-400 text-white px-6 py-3 rounded-lg font-semibold"
         >
-          End Conversation
+          {ending ? "Ending..." : "End Conversation"}
         </button>
 
       </div>
 
-      <div className="mt-5">
+      <div className="mt-5 bg-gray-50 p-4 rounded-lg">
 
         <p>
           <strong>Status:</strong>{" "}
@@ -123,9 +148,10 @@ function ConversationSection({
         </p>
 
         {error && (
-          <p className="text-red-600 mt-3">
-            {error}
-          </p>
+          <div className="mt-3 text-red-600">
+            <strong>Error:</strong>
+            <p className="mt-1 break-words">{error}</p>
+          </div>
         )}
 
       </div>
@@ -135,7 +161,6 @@ function ConversationSection({
 }
 
 function AIAssistantPageContent() {
-
   const params = useParams();
 
   const id = params.id as string;
@@ -143,63 +168,46 @@ function AIAssistantPageContent() {
   const [assistant, setAssistant] =
     useState<Assistant | null>(null);
 
-  const [loading, setLoading] =
-    useState(true);
+  const [loading, setLoading] = useState(true);
 
-  const [error, setError] =
-    useState("");
+  const [error, setError] = useState("");
 
   useEffect(() => {
-
     if (!id) return;
 
     async function fetchAssistant() {
-
       try {
-
         setLoading(true);
         setError("");
 
         const response = await fetch(
-          `/api/assistant?businessId=${id}`
+          `/api/assistant?businessId=${encodeURIComponent(id)}`
         );
 
         const data = await response.json();
 
-        console.log(
-          "Assistant API response:",
-          data
-        );
+        console.log("Assistant API response:", data);
 
         if (!response.ok) {
-
-          setError(
-            data.message ||
-              "Failed to fetch assistant"
+          throw new Error(
+            data.message || "Failed to fetch assistant"
           );
-
-          return;
         }
 
         setAssistant(data.assistant);
 
       } catch (error) {
+        console.error("Fetch assistant error:", error);
 
-        console.error(
-          "Fetch assistant error:",
-          error
-        );
-
-        setError(
-          "Something went wrong"
-        );
+        if (error instanceof Error) {
+          setError(error.message);
+        } else {
+          setError(String(error));
+        }
 
       } finally {
-
         setLoading(false);
-
       }
-
     }
 
     fetchAssistant();
@@ -207,26 +215,19 @@ function AIAssistantPageContent() {
   }, [id]);
 
   if (loading) {
-
     return (
       <div className="min-h-screen flex items-center justify-center">
-
         <p className="text-xl">
           Loading AI Assistant...
         </p>
-
       </div>
     );
-
   }
 
   if (error) {
-
     return (
       <div className="min-h-screen flex items-center justify-center">
-
-        <div className="text-center">
-
+        <div className="text-center p-6">
           <h1 className="text-2xl font-bold text-red-600">
             Error
           </h1>
@@ -234,26 +235,17 @@ function AIAssistantPageContent() {
           <p className="mt-2 text-gray-600">
             {error}
           </p>
-
         </div>
-
       </div>
     );
-
   }
 
   if (!assistant) {
-
     return (
       <div className="min-h-screen flex items-center justify-center">
-
-        <p>
-          Assistant not found.
-        </p>
-
+        <p>Assistant not found.</p>
       </div>
     );
-
   }
 
   return (
@@ -272,7 +264,6 @@ function AIAssistantPageContent() {
         <div className="space-y-5">
 
           <div>
-
             <h2 className="font-semibold text-gray-700">
               Business ID
             </h2>
@@ -280,11 +271,9 @@ function AIAssistantPageContent() {
             <p className="text-gray-600 break-all">
               {assistant.businessId}
             </p>
-
           </div>
 
           <div>
-
             <h2 className="font-semibold text-gray-700">
               Assistant Status
             </h2>
@@ -292,23 +281,19 @@ function AIAssistantPageContent() {
             <p className="text-green-600 font-semibold">
               {assistant.assistantStatus}
             </p>
-
           </div>
 
           <div>
-
             <h2 className="font-semibold text-gray-700">
               ElevenLabs Agent ID
             </h2>
 
             <p className="text-gray-600 break-all">
-              {assistant.elevenLabsAgentId}
+              {assistant.elevenLabsAgentId || "Agent ID missing"}
             </p>
-
           </div>
 
           <div>
-
             <h2 className="font-semibold text-gray-700">
               Instructions
             </h2>
@@ -316,14 +301,11 @@ function AIAssistantPageContent() {
             <div className="bg-gray-50 p-4 rounded-lg mt-2 whitespace-pre-wrap">
               {assistant.assistantInstructions}
             </div>
-
           </div>
 
         </div>
 
-        <ConversationSection
-          assistant={assistant}
-        />
+        <ConversationSection assistant={assistant} />
 
       </div>
 
@@ -332,12 +314,9 @@ function AIAssistantPageContent() {
 }
 
 export default function AIAssistantPage() {
-
   return (
     <ConversationProvider>
-
       <AIAssistantPageContent />
-
     </ConversationProvider>
   );
 }

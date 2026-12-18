@@ -1,33 +1,77 @@
+
 import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
+import mongoose from "mongoose";
+
 import connectDB from "@/lib/mongodb";
 import Business from "@/models/Business";
+import { verifyToken } from "@/lib/auth";
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    // 1. Verify login
+    const cookieStore = await cookies();
+    const token = cookieStore.get("auth_token")?.value;
+
+    if (!token) {
+      return NextResponse.json(
+        { success: false, message: "Please login first" },
+        { status: 401 }
+      );
+    }
+
+    const payload = await verifyToken(token);
+
+    if (!payload?.sub) {
+      return NextResponse.json(
+        { success: false, message: "Invalid or expired token" },
+        { status: 401 }
+      );
+    }
+
+    // 2. Get business ID
     const { id } = await params;
 
-    console.log("Creating ElevenLabs Agent for Business:", id);
+    if (!mongoose.isValidObjectId(id)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid Business ID" },
+        { status: 400 }
+      );
+    }
 
-    // Connect MongoDB
     await connectDB();
 
-    // Find business
-    const business = await Business.findById(id);
+    // 3. Find business belonging to logged-in user
+    const business = await Business.findOne({
+      _id: id,
+      ownerId: payload.sub,
+    });
 
     if (!business) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Business not found",
-        },
+        { success: false, message: "Business not found" },
         { status: 404 }
       );
     }
 
-    // Check ElevenLabs API key
+    // 4. Prevent duplicate agent creation
+    if (business.elevenLabsAgentId) {
+      return NextResponse.json({
+        success: true,
+        message: "Assistant already exists",
+        business: {
+          id: business._id,
+          assistantName: business.assistantName,
+          assistantStatus: business.assistantStatus,
+          elevenLabsAgentId: business.elevenLabsAgentId,
+        },
+      });
+    }
+
+    // 5. Check API key
     const apiKey = process.env.ELEVENLABS_API_KEY;
 
     if (!apiKey) {
@@ -40,13 +84,11 @@ export async function POST(
       );
     }
 
-    // AI Assistant instructions
+    // 6. Create instructions
     const instructions = `
 You are an AI assistant for ${business.businessName}.
 
 Business type: ${business.businessType}
-
-Business information:
 
 Owner name: ${business.ownerName}
 Phone: ${business.phone}
@@ -57,18 +99,12 @@ Working hours: ${business.workingHours}
 
 Language: ${business.language}
 
-Your job is to help callers with information related to
-${business.businessName}.
-
-Only answer questions related to this business.
-
-If the caller asks something unrelated, politely explain
-that you can only help with ${business.businessName}.
-
+Help callers with information related to this business.
 Be polite, helpful and concise.
+Only answer questions related to this business.
 `;
 
-    // Create ElevenLabs Agent
+    // 7. Create ElevenLabs Agent
     const elevenLabsResponse = await fetch(
       "https://api.elevenlabs.io/v1/convai/agents/create",
       {
@@ -79,7 +115,6 @@ Be polite, helpful and concise.
         },
         body: JSON.stringify({
           name: `${business.businessName} AI Assistant`,
-
           conversation_config: {
             agent: {
               prompt: {
@@ -87,7 +122,6 @@ Be polite, helpful and concise.
               },
             },
           },
-
           tags: [
             "ai-call-assistant",
             business.businessType.toLowerCase(),
@@ -98,10 +132,9 @@ Be polite, helpful and concise.
 
     const elevenLabsData = await elevenLabsResponse.json();
 
-    console.log("ElevenLabs response:", elevenLabsData);
-
-    // ElevenLabs error
     if (!elevenLabsResponse.ok) {
+      console.error("ElevenLabs error:", elevenLabsData);
+
       return NextResponse.json(
         {
           success: false,
@@ -112,7 +145,7 @@ Be polite, helpful and concise.
       );
     }
 
-    // Get Agent ID
+    // 8. Get Agent ID
     const agentId = elevenLabsData.agent_id;
 
     if (!agentId) {
@@ -125,34 +158,25 @@ Be polite, helpful and concise.
       );
     }
 
-    // Save Agent information in MongoDB
+    // 9. Save Agent in MongoDB
     business.elevenLabsAgentId = agentId;
-
     business.assistantName =
       `${business.businessName} AI Assistant`;
-
     business.assistantInstructions = instructions;
-
     business.assistantStatus = "active";
 
     await business.save();
 
-    console.log("Agent saved in MongoDB:", agentId);
-
-    return NextResponse.json(
-      {
-        success: true,
-        message: "AI Assistant created successfully",
-        business: {
-          id: business._id,
-          businessName: business.businessName,
-          assistantName: business.assistantName,
-          assistantStatus: business.assistantStatus,
-          elevenLabsAgentId: agentId,
-        },
+    return NextResponse.json({
+      success: true,
+      message: "AI Assistant created successfully",
+      business: {
+        id: business._id,
+        assistantName: business.assistantName,
+        assistantStatus: business.assistantStatus,
+        elevenLabsAgentId: business.elevenLabsAgentId,
       },
-      { status: 200 }
-    );
+    });
 
   } catch (error) {
     console.error("AI Assistant creation error:", error);

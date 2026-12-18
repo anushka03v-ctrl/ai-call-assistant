@@ -20,13 +20,16 @@ export default function DashboardClient() {
 
   const [loading, setLoading] = useState(false);
 
-  // Create Business
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  // Create Business and ElevenLabs Agent
+  const handleSubmit = async (
+    e: React.FormEvent<HTMLFormElement>
+  ) => {
     e.preventDefault();
 
     try {
       setLoading(true);
 
+      // STEP 1: Create Business
       const response = await fetch("/api/business", {
         method: "POST",
         headers: {
@@ -53,18 +56,52 @@ export default function DashboardClient() {
         return;
       }
 
-      alert(data.message || "Business created successfully!");
-
       const businessId = data.business?._id || data.businessId;
 
-      if (businessId) {
-        router.push(`/ai-assistent/${businessId}`);
-      } else {
-        router.refresh();
+      if (!businessId) {
+        alert("Business created, but Business ID was not received.");
+        return;
       }
+
+      console.log("Business created:", businessId);
+
+      // STEP 2: Create ElevenLabs Agent
+      const agentResponse = await fetch(
+        `/api/business/${businessId}/assistant`,
+        {
+          method: "POST",
+        }
+      );
+
+      const agentData = await agentResponse.json();
+
+      console.log("ElevenLabs Agent response:", agentData);
+
+      // STEP 3: Handle Agent creation failure
+      if (!agentResponse.ok) {
+        const errorDetails = agentData.error
+          ? JSON.stringify(agentData.error)
+          : "";
+
+        alert(
+          `Business created successfully, but ElevenLabs Agent creation failed.\n\nReason: ${
+            agentData.message || "Unknown error"
+          }\n${errorDetails}\n\nBusiness ID: ${businessId}`
+        );
+
+        router.push(`/ai-assistent/${businessId}`);
+        return;
+      }
+
+      // STEP 4: Agent created successfully
+      alert("Business and AI Assistant created successfully!");
+
+      // STEP 5: Open AI Assistant page
+      router.push(`/ai-assistent/${businessId}`);
+
     } catch (error) {
-      console.error("Business creation error:", error);
-      alert("Something went wrong. Please try again.");
+      console.error("Creation error:", error);
+      alert("Something went wrong. Please check the terminal.");
     } finally {
       setLoading(false);
     }
@@ -84,6 +121,7 @@ export default function DashboardClient() {
 
       router.replace("/login");
       router.refresh();
+
     } catch (error) {
       console.error("Logout error:", error);
       alert("Something went wrong during logout.");
@@ -210,7 +248,9 @@ export default function DashboardClient() {
             disabled={loading}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-bold py-4 rounded-xl"
           >
-            {loading ? "Creating Assistant..." : "Create AI Assistant"}
+            {loading
+              ? "Creating Business & AI Assistant..."
+              : "Create AI Assistant"}
           </button>
 
         </form>
@@ -218,3 +258,4 @@ export default function DashboardClient() {
     </div>
   );
 }
+

@@ -1,6 +1,8 @@
+
 import mongoose, { Schema, Document } from "mongoose";
 
 export interface IBusiness extends Document {
+  ownerId: mongoose.Types.ObjectId;
   ownerName: string;
   businessName: string;
   businessType: string;
@@ -21,6 +23,14 @@ export interface IBusiness extends Document {
 
 const BusinessSchema = new Schema<IBusiness>(
   {
+    // Business owner reference
+    ownerId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true,
+    },
+
     ownerName: {
       type: String,
       required: true,

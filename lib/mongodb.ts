@@ -23,15 +23,18 @@ async function connectDB() {
   if (!cached.promise) {
     console.log("Connecting to MongoDB...");
 
-    cached.promise = mongoose.connect(MONGODB_URI, {
-      serverSelectionTimeoutMS: 10000,
-    });
+   cached.promise = mongoose.connect(MONGODB_URI, {
+  dbName: "ai-call-assistant",
+  serverSelectionTimeoutMS: 10000,
+});
   }
 
   try {
     cached.conn = await cached.promise;
 
     console.log("MongoDB connected successfully!");
+    console.log("Connected Database:", mongoose.connection.name);
+console.log("Connected Host:", mongoose.connection.host);
 
     return cached.conn;
   } catch (error) {
