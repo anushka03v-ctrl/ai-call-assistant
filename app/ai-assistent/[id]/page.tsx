@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import {
   ConversationProvider,
@@ -16,299 +16,374 @@ interface Assistant {
   elevenLabsAgentId: string;
 }
 
-function ConversationSection({
-  assistant,
-}: {
-  assistant: Assistant;
-}) {
-  const conversation = useConversation();
-
-  const [starting, setStarting] = useState(false);
-  const [ending, setEnding] = useState(false);
-  const [error, setError] = useState("");
-
-  const startConversation = async () => {
-    try {
-      setError("");
-      setStarting(true);
-
-      console.log("Starting conversation...");
-      console.log("Agent ID:", assistant.elevenLabsAgentId);
-
-      // Check Agent ID
-      if (!assistant.elevenLabsAgentId) {
-        throw new Error(
-          "ElevenLabs Agent ID missing. Please create an assistant first."
-        );
-      }
-
-      // Check microphone support
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error(
-          "Microphone is not supported. Please use Chrome."
-        );
-      }
-
-      // Request microphone permission
-      await navigator.mediaDevices.getUserMedia({
-        audio: true,
-      });
-
-      console.log("Microphone permission granted");
-
-      // Start ElevenLabs conversation
-      await conversation.startSession({
-        agentId: assistant.elevenLabsAgentId,
-      });
-
-      console.log("Conversation started successfully");
-
-    } catch (error) {
-      console.error("Start conversation error:", error);
-
-      if (error instanceof Error) {
-        setError(error.message);
-      } else {
-        setError(String(error));
-      }
-    } finally {
-      setStarting(false);
-    }
+interface ApiResponse {
+  conversation?: {
+    _id?: string;
   };
-
-  const endConversation = async () => {
-    try {
-      setError("");
-      setEnding(true);
-
-      await conversation.endSession();
-
-      console.log("Conversation ended successfully");
-
-    } catch (error) {
-      console.error("End conversation error:", error);
-
-      if (error instanceof Error) {
-        setError(error.message);
-      } else {
-        setError(String(error));
-      }
-    } finally {
-      setEnding(false);
-    }
-  };
-
-  return (
-    <div className="mt-8 border-t pt-8">
-
-      <h2 className="text-2xl font-bold mb-3">
-        AI Voice Conversation
-      </h2>
-
-      <p className="text-gray-600 mb-5">
-        Talk directly with your AI Assistant.
-      </p>
-
-      <div className="flex gap-4 flex-wrap">
-
-        <button
-          onClick={startConversation}
-          disabled={
-            starting ||
-            ending ||
-            conversation.status === "connected"
-          }
-          className="bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white px-6 py-3 rounded-lg font-semibold"
-        >
-          {starting
-            ? "Starting..."
-            : conversation.status === "connected"
-            ? "Conversation Active"
-            : "Start Conversation"}
-        </button>
-
-        <button
-          onClick={endConversation}
-          disabled={
-            ending ||
-            conversation.status !== "connected"
-          }
-          className="bg-red-600 hover:bg-red-700 disabled:bg-gray-400 text-white px-6 py-3 rounded-lg font-semibold"
-        >
-          {ending ? "Ending..." : "End Conversation"}
-        </button>
-
-      </div>
-
-      <div className="mt-5 bg-gray-50 p-4 rounded-lg">
-
-        <p>
-          <strong>Status:</strong>{" "}
-          {conversation.status}
-        </p>
-
-        {error && (
-          <div className="mt-3 text-red-600">
-            <strong>Error:</strong>
-            <p className="mt-1 break-words">{error}</p>
-          </div>
-        )}
-
-      </div>
-
-    </div>
-  );
+  _id?: string;
+  conversationId?: string;
+  message?: string;
+  error?: string;
 }
 
-function AIAssistantPageContent() {
+function AIAssistantContent() {
   const params = useParams();
-
   const id = params.id as string;
 
-  const [assistant, setAssistant] =
-    useState<Assistant | null>(null);
-
+  const [assistant, setAssistant] = useState<Assistant | null>(null);
   const [loading, setLoading] = useState(true);
-
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const [transcript, setTranscript] = useState("");
+  const [savedMessage, setSavedMessage] = useState("");
 
+  const conversationIdRef = useRef<string | null>(null);
+  const transcriptRef = useRef("");
+  const startTimeRef = useRef<number | null>(null);
+
+  const conversation = useConversation({
+    onMessage: (message: any) => {
+      console.log("ElevenLabs message:", message);
+
+      const source =
+        message.source === "user"
+          ? "Customer"
+          : message.source === "ai"
+            ? "AI Assistant"
+            : "Conversation";
+
+      const messageText =
+        message.message ?? message.text ?? "";
+
+      if (!messageText) return;
+
+      const newMessage = `${source}: ${messageText}`;
+
+      transcriptRef.current += newMessage + "\n";
+      setTranscript(transcriptRef.current);
+    },
+  });
+
+  // API response safely read karne ke liye
+  async function readResponse(response: Response): Promise<ApiResponse> {
+    const text = await response.text();
+
+    let data: ApiResponse;
+
+    try {
+      data = JSON.parse(text);
+    } catch {
+      console.error("Invalid API response:", text);
+
+      throw new Error(
+        `Server returned invalid JSON. HTTP Status: ${response.status}. Check the API route.`
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(
+        data.error || data.message || `Request failed: ${response.status}`
+      );
+    }
+
+    return data;
+  }
+
+  // Assistant details fetch
   useEffect(() => {
-    if (!id) return;
-
     async function fetchAssistant() {
       try {
         setLoading(true);
         setError("");
 
         const response = await fetch(
-          `/api/assistant?businessId=${encodeURIComponent(id)}`
+          `/api/assistant?businessId=${id}`
         );
 
-        const data = await response.json();
+        const data = await readResponse(response);
 
-        console.log("Assistant API response:", data);
+        const assistantData = (data as any).assistant ?? data;
 
-        if (!response.ok) {
-          throw new Error(
-            data.message || "Failed to fetch assistant"
-          );
-        }
+        setAssistant(assistantData);
+      } catch (err) {
+        console.error("Assistant fetch error:", err);
 
-        setAssistant(data.assistant);
-
-      } catch (error) {
-        console.error("Fetch assistant error:", error);
-
-        if (error instanceof Error) {
-          setError(error.message);
-        } else {
-          setError(String(error));
-        }
-
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load assistant"
+        );
       } finally {
         setLoading(false);
       }
     }
 
-    fetchAssistant();
-
+    if (id) {
+      fetchAssistant();
+    }
   }, [id]);
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <p className="text-xl">
-          Loading AI Assistant...
-        </p>
-      </div>
-    );
+  // Conversation database mein update
+  async function updateConversation(
+    status: "completed" | "failed"
+  ) {
+    const conversationId = conversationIdRef.current;
+
+    if (!conversationId) {
+      console.log("No conversation ID available.");
+      return;
+    }
+
+    const startTime = startTimeRef.current;
+    const duration = startTime
+      ? Math.floor((Date.now() - startTime) / 1000)
+      : 0;
+
+    const response = await fetch("/api/conversations", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        conversationId,
+        transcript: transcriptRef.current,
+        duration,
+        status,
+        endedAt: new Date().toISOString(),
+      }),
+    });
+
+    await readResponse(response);
+
+    setSavedMessage("Conversation ended and saved");
+
+    console.log("Conversation updated:", conversationId);
+    console.log("Conversation ended and saved");
   }
 
-  if (error) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center p-6">
-          <h1 className="text-2xl font-bold text-red-600">
-            Error
-          </h1>
+  // Start conversation
+  async function startConversation() {
+    if (!assistant?.elevenLabsAgentId) {
+      setError("ElevenLabs Agent ID missing");
+      return;
+    }
 
-          <p className="mt-2 text-gray-600">
-            {error}
-          </p>
-        </div>
-      </div>
-    );
+    try {
+      setStarting(true);
+      setError("");
+      setSavedMessage("");
+      setTranscript("");
+
+      transcriptRef.current = "";
+      conversationIdRef.current = null;
+
+      // Microphone permission
+      const stream =
+        await navigator.mediaDevices.getUserMedia({
+          audio: true,
+        });
+
+      stream.getTracks().forEach((track) => track.stop());
+
+      // MongoDB mein conversation create
+      const createResponse = await fetch("/api/conversations", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          businessId: id,
+          status: "ongoing",
+          startedAt: new Date().toISOString(),
+        }),
+      });
+
+      const createData = await readResponse(createResponse);
+
+      const newConversationId =
+        createData.conversation?._id ??
+        createData._id ??
+        createData.conversationId;
+
+      if (!newConversationId) {
+        throw new Error(
+          "Conversation created, but conversation ID was not returned by the API."
+        );
+      }
+
+      conversationIdRef.current = newConversationId;
+      startTimeRef.current = Date.now();
+
+      // ElevenLabs session start
+      await conversation.startSession({
+        agentId: assistant.elevenLabsAgentId,
+      });
+
+      console.log("ElevenLabs conversation started");
+    } catch (error) {
+      console.error("Start conversation error:", error);
+
+      if (error instanceof Error) {
+        console.error("Error name:", error.name);
+        console.error("Error message:", error.message);
+        console.error("Error stack:", error.stack);
+        console.error("Error cause:", error.cause);
+      }
+
+      console.error("Raw error object:", error);
+
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Failed to start conversation"
+      );
+
+      // Failed session ko database mein update
+      try {
+        await updateConversation("failed");
+      } catch (saveError) {
+        console.error(
+          "Failed conversation save error:",
+          saveError
+        );
+      }
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  // End conversation
+  async function endConversation() {
+    try {
+      setError("");
+
+      await conversation.endSession();
+
+      await updateConversation("completed");
+    } catch (error) {
+      console.error("End conversation error:", error);
+
+      if (error instanceof Error) {
+        console.error("Error name:", error.name);
+        console.error("Error message:", error.message);
+        console.error("Error stack:", error.stack);
+        console.error("Error cause:", error.cause);
+      }
+
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Failed to end conversation"
+      );
+    }
+  }
+
+  if (loading) {
+    return <div className="p-8">Loading assistant...</div>;
   }
 
   if (!assistant) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <p>Assistant not found.</p>
+      <div className="p-8 text-red-500">
+        {error || "Assistant not found"}
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 p-8">
+    <div className="max-w-4xl mx-auto p-6">
+      <h1 className="text-3xl font-bold mb-2">
+        {assistant.assistantName || "AI Assistant"}
+      </h1>
 
-      <div className="max-w-3xl mx-auto bg-white rounded-xl shadow-lg p-8">
+      <p className="text-gray-500 mb-6">
+        AI Voice Assistant
+      </p>
 
-        <h1 className="text-3xl font-bold mb-2">
-          {assistant.assistantName}
-        </h1>
-
-        <p className="text-gray-500 mb-8">
-          AI Voice Assistant
+      <div className="border rounded-lg p-5 mb-6 space-y-3">
+        <p>
+          <strong>Business ID:</strong> {id}
         </p>
 
-        <div className="space-y-5">
+        <p>
+          <strong>Assistant Status:</strong>{" "}
+          {assistant.assistantStatus}
+        </p>
 
-          <div>
-            <h2 className="font-semibold text-gray-700">
-              Business ID
-            </h2>
+        <p>
+          <strong>ElevenLabs Agent ID:</strong>{" "}
+          {assistant.elevenLabsAgentId}
+        </p>
 
-            <p className="text-gray-600 break-all">
-              {assistant.businessId}
-            </p>
-          </div>
-
-          <div>
-            <h2 className="font-semibold text-gray-700">
-              Assistant Status
-            </h2>
-
-            <p className="text-green-600 font-semibold">
-              {assistant.assistantStatus}
-            </p>
-          </div>
-
-          <div>
-            <h2 className="font-semibold text-gray-700">
-              ElevenLabs Agent ID
-            </h2>
-
-            <p className="text-gray-600 break-all">
-              {assistant.elevenLabsAgentId || "Agent ID missing"}
-            </p>
-          </div>
-
-          <div>
-            <h2 className="font-semibold text-gray-700">
-              Instructions
-            </h2>
-
-            <div className="bg-gray-50 p-4 rounded-lg mt-2 whitespace-pre-wrap">
-              {assistant.assistantInstructions}
-            </div>
-          </div>
-
+        <div>
+          <strong>Instructions:</strong>
+          <p className="mt-1 text-gray-600">
+            {assistant.assistantInstructions}
+          </p>
         </div>
-
-        <ConversationSection assistant={assistant} />
-
       </div>
 
+      <div className="border rounded-lg p-5">
+        <h2 className="text-xl font-bold mb-2">
+          AI Voice Conversation
+        </h2>
+
+        <p className="text-gray-500 mb-5">
+          Talk directly with your AI Assistant.
+        </p>
+
+        <div className="flex gap-3 flex-wrap">
+          <button
+            onClick={startConversation}
+            disabled={
+              starting ||
+              conversation.status === "connected"
+            }
+            className="bg-blue-600 text-white px-5 py-2 rounded-lg disabled:opacity-50"
+          >
+            {starting
+              ? "Starting..."
+              : "Start Conversation"}
+          </button>
+
+          <button
+            onClick={endConversation}
+            disabled={
+              conversation.status !== "connected"
+            }
+            className="bg-red-600 text-white px-5 py-2 rounded-lg disabled:opacity-50"
+          >
+            End Conversation
+          </button>
+        </div>
+
+        <p className="mt-5">
+          <strong>Status:</strong>{" "}
+          {conversation.status}
+        </p>
+
+        {error && (
+          <div className="mt-4 p-3 bg-red-100 text-red-700 rounded-lg">
+            <strong>Error:</strong> {error}
+          </div>
+        )}
+
+        {savedMessage && (
+          <div className="mt-4 p-3 bg-green-100 text-green-700 rounded-lg">
+            {savedMessage}
+          </div>
+        )}
+
+        <div className="mt-6">
+          <h3 className="font-bold mb-2">
+            Conversation Transcript
+          </h3>
+
+          <div className="bg-gray-100 text-gray-800 rounded-lg p-4 min-h-24 whitespace-pre-wrap">
+            {transcript || "No conversation messages yet."}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -316,7 +391,8 @@ function AIAssistantPageContent() {
 export default function AIAssistantPage() {
   return (
     <ConversationProvider>
-      <AIAssistantPageContent />
+      <AIAssistantContent />
     </ConversationProvider>
   );
 }
+
