@@ -1,36 +1,31 @@
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import connectDB from "@/lib/mongodb";
-import { verifyToken } from "@/lib/auth";
 import Business from "@/models/Business";
+import { verifyToken } from "@/lib/auth";
 
-// Check logged-in user
 async function getUserId() {
   const cookieStore = await cookies();
   const token = cookieStore.get("auth_token")?.value;
 
-  if (!token) {
-    return null;
-  }
+  if (!token) return null;
 
   const payload = await verifyToken(token);
 
-  if (!payload?.sub) {
-    return null;
-  }
+  if (!payload || !payload.sub) return null;
 
   return payload.sub;
 }
 
-// GET: Fetch only logged-in user's businesses
+// GET: Fetch all businesses of logged-in user
 export async function GET() {
   try {
     const userId = await getUserId();
 
     if (!userId) {
       return NextResponse.json(
-        { success: false, message: "Unauthorized. Please login." },
+        { success: false, message: "Unauthorized" },
         { status: 401 }
       );
     }
@@ -41,34 +36,28 @@ export async function GET() {
       ownerId: userId,
     }).sort({ createdAt: -1 });
 
-    return NextResponse.json(
-      {
-        success: true,
-        businesses,
-      },
-      { status: 200 }
-    );
+    return NextResponse.json({
+      success: true,
+      businesses,
+    });
   } catch (error) {
-    console.error("Fetch businesses error:", error);
+    console.error("GET Business Error:", error);
 
     return NextResponse.json(
-      {
-        success: false,
-        message: "Failed to fetch businesses",
-      },
+      { success: false, message: "Failed to fetch businesses" },
       { status: 500 }
     );
   }
 }
 
-// POST: Create business for logged-in user
-export async function POST(request: Request) {
+// POST: Create a new business
+export async function POST(request: NextRequest) {
   try {
     const userId = await getUserId();
 
     if (!userId) {
       return NextResponse.json(
-        { success: false, message: "Unauthorized. Please login." },
+        { success: false, message: "Unauthorized" },
         { status: 401 }
       );
     }
@@ -88,19 +77,9 @@ export async function POST(request: Request) {
       voice,
     } = data;
 
-    // Validate required fields
-    if (
-      !ownerName?.trim() ||
-      !businessName?.trim() ||
-      !businessType ||
-      !phone?.trim() ||
-      !email?.trim()
-    ) {
+    if (!ownerName || !businessName || !phone || !email) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Please fill all required fields.",
-        },
+        { success: false, message: "Please fill all required fields" },
         { status: 400 }
       );
     }
@@ -109,30 +88,25 @@ export async function POST(request: Request) {
 
     if (!allowedTypes.includes(businessType)) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid business type.",
-        },
+        { success: false, message: "Invalid business type" },
         { status: 400 }
       );
     }
 
     await connectDB();
 
-    // Only trusted fields are saved.
-    // ownerId comes from the verified JWT, not request body.
     const business = await Business.create({
       ownerId: userId,
-      ownerName: ownerName.trim(),
-      businessName: businessName.trim(),
+      ownerName,
+      businessName,
       businessType,
-      phone: phone.trim(),
-      email: email.trim().toLowerCase(),
-      address: address?.trim() || "",
-      description: description?.trim() || "",
-      workingHours: workingHours?.trim() || "",
-      language: language || "English",
-      voice: voice || "Rachel",
+      phone,
+      email,
+      address,
+      description,
+      workingHours,
+      language,
+      voice,
     });
 
     return NextResponse.json(
@@ -144,13 +118,10 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (error) {
-    console.error("Business creation error:", error);
+    console.error("POST Business Error:", error);
 
     return NextResponse.json(
-      {
-        success: false,
-        message: "Failed to create business",
-      },
+      { success: false, message: "Failed to create business" },
       { status: 500 }
     );
   }

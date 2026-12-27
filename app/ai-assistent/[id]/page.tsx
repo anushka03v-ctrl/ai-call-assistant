@@ -1,12 +1,8 @@
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import {
-  ConversationProvider,
-  useConversation,
-} from "@elevenlabs/react";
 
 interface Assistant {
   businessId: string;
@@ -17,79 +13,22 @@ interface Assistant {
 }
 
 interface ApiResponse {
-  conversation?: {
-    _id?: string;
-  };
-  _id?: string;
-  conversationId?: string;
-  message?: string;
+  assistant?: Assistant;
   error?: string;
+  message?: string;
 }
 
-function AIAssistantContent() {
+export default function AIAssistantPage() {
   const params = useParams();
   const id = params.id as string;
 
   const [assistant, setAssistant] = useState<Assistant | null>(null);
+  const [phoneNumber, setPhoneNumber] = useState("");
   const [loading, setLoading] = useState(true);
-  const [starting, setStarting] = useState(false);
+  const [calling, setCalling] = useState(false);
   const [error, setError] = useState("");
-  const [transcript, setTranscript] = useState("");
-  const [savedMessage, setSavedMessage] = useState("");
+  const [message, setMessage] = useState("");
 
-  const conversationIdRef = useRef<string | null>(null);
-  const transcriptRef = useRef("");
-  const startTimeRef = useRef<number | null>(null);
-
-  const conversation = useConversation({
-    onMessage: (message: any) => {
-      console.log("ElevenLabs message:", message);
-
-      const source =
-        message.source === "user"
-          ? "Customer"
-          : message.source === "ai"
-            ? "AI Assistant"
-            : "Conversation";
-
-      const messageText =
-        message.message ?? message.text ?? "";
-
-      if (!messageText) return;
-
-      const newMessage = `${source}: ${messageText}`;
-
-      transcriptRef.current += newMessage + "\n";
-      setTranscript(transcriptRef.current);
-    },
-  });
-
-  // API response safely read karne ke liye
-  async function readResponse(response: Response): Promise<ApiResponse> {
-    const text = await response.text();
-
-    let data: ApiResponse;
-
-    try {
-      data = JSON.parse(text);
-    } catch {
-      console.error("Invalid API response:", text);
-
-      throw new Error(
-        `Server returned invalid JSON. HTTP Status: ${response.status}. Check the API route.`
-      );
-    }
-
-    if (!response.ok) {
-      throw new Error(
-        data.error || data.message || `Request failed: ${response.status}`
-      );
-    }
-
-    return data;
-  }
-
-  // Assistant details fetch
   useEffect(() => {
     async function fetchAssistant() {
       try {
@@ -100,299 +39,141 @@ function AIAssistantContent() {
           `/api/assistant?businessId=${id}`
         );
 
-        const data = await readResponse(response);
+        const data: ApiResponse = await response.json();
 
-        const assistantData = (data as any).assistant ?? data;
+        if (!response.ok) {
+          throw new Error(data.error || data.message || "Failed to load assistant");
+        }
 
-        setAssistant(assistantData);
+        setAssistant(data.assistant ?? (data as Assistant));
       } catch (err) {
-        console.error("Assistant fetch error:", err);
-
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Failed to load assistant"
-        );
+        setError(err instanceof Error ? err.message : "Failed to load assistant");
       } finally {
         setLoading(false);
       }
     }
 
-    if (id) {
-      fetchAssistant();
-    }
+    if (id) fetchAssistant();
   }, [id]);
 
-  // Conversation database mein update
-  async function updateConversation(
-    status: "completed" | "failed"
-  ) {
-    const conversationId = conversationIdRef.current;
+  async function handleCall() {
+    setError("");
+    setMessage("");
 
-    if (!conversationId) {
-      console.log("No conversation ID available.");
-      return;
-    }
-
-    const startTime = startTimeRef.current;
-    const duration = startTime
-      ? Math.floor((Date.now() - startTime) / 1000)
-      : 0;
-
-    const response = await fetch("/api/conversations", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        conversationId,
-        transcript: transcriptRef.current,
-        duration,
-        status,
-        endedAt: new Date().toISOString(),
-      }),
-    });
-
-    await readResponse(response);
-
-    setSavedMessage("Conversation ended and saved");
-
-    console.log("Conversation updated:", conversationId);
-    console.log("Conversation ended and saved");
-  }
-
-  // Start conversation
-  async function startConversation() {
-    if (!assistant?.elevenLabsAgentId) {
-      setError("ElevenLabs Agent ID missing");
+    if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) {
+      setError("Enter a valid number with country code, e.g. +919XXXXXXXXX");
       return;
     }
 
     try {
-      setStarting(true);
-      setError("");
-      setSavedMessage("");
-      setTranscript("");
+      setCalling(true);
 
-      transcriptRef.current = "";
-      conversationIdRef.current = null;
-
-      // Microphone permission
-      const stream =
-        await navigator.mediaDevices.getUserMedia({
-          audio: true,
-        });
-
-      stream.getTracks().forEach((track) => track.stop());
-
-      // MongoDB mein conversation create
-      const createResponse = await fetch("/api/conversations", {
+      const response = await fetch("/api/twilio/call", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           businessId: id,
-          status: "ongoing",
-          startedAt: new Date().toISOString(),
+          phoneNumber,
         }),
       });
 
-      const createData = await readResponse(createResponse);
+      const data = await response.json();
 
-      const newConversationId =
-        createData.conversation?._id ??
-        createData._id ??
-        createData.conversationId;
-
-      if (!newConversationId) {
-        throw new Error(
-          "Conversation created, but conversation ID was not returned by the API."
-        );
+      if (!response.ok) {
+        throw new Error(data.message || "Call request failed");
       }
 
-      conversationIdRef.current = newConversationId;
-      startTimeRef.current = Date.now();
-
-      // ElevenLabs session start
-      await conversation.startSession({
-        agentId: assistant.elevenLabsAgentId,
-      });
-
-      console.log("ElevenLabs conversation started");
-    } catch (error) {
-      console.error("Start conversation error:", error);
-
-      if (error instanceof Error) {
-        console.error("Error name:", error.name);
-        console.error("Error message:", error.message);
-        console.error("Error stack:", error.stack);
-        console.error("Error cause:", error.cause);
-      }
-
-      console.error("Raw error object:", error);
-
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Failed to start conversation"
-      );
-
-      // Failed session ko database mein update
-      try {
-        await updateConversation("failed");
-      } catch (saveError) {
-        console.error(
-          "Failed conversation save error:",
-          saveError
-        );
-      }
+      setMessage(data.message || "Call request processed.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
-      setStarting(false);
-    }
-  }
-
-  // End conversation
-  async function endConversation() {
-    try {
-      setError("");
-
-      await conversation.endSession();
-
-      await updateConversation("completed");
-    } catch (error) {
-      console.error("End conversation error:", error);
-
-      if (error instanceof Error) {
-        console.error("Error name:", error.name);
-        console.error("Error message:", error.message);
-        console.error("Error stack:", error.stack);
-        console.error("Error cause:", error.cause);
-      }
-
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Failed to end conversation"
-      );
+      setCalling(false);
     }
   }
 
   if (loading) {
-    return <div className="p-8">Loading assistant...</div>;
+    return <div className="min-h-screen p-8">Loading assistant...</div>;
   }
 
   if (!assistant) {
     return (
-      <div className="p-8 text-red-500">
+      <div className="min-h-screen p-8 text-red-500">
         {error || "Assistant not found"}
       </div>
     );
   }
 
   return (
-    <div className="max-w-4xl mx-auto p-6">
-      <h1 className="text-3xl font-bold mb-2">
-        {assistant.assistantName || "AI Assistant"}
-      </h1>
+    <div className="min-h-screen bg-gray-50 p-6">
+      <div className="max-w-4xl mx-auto">
+        <h1 className="text-3xl font-bold text-gray-900 mb-2">
+          {assistant.assistantName || "AI Assistant"}
+        </h1>
 
-      <p className="text-gray-500 mb-6">
-        AI Voice Assistant
-      </p>
+        <p className="text-gray-500 mb-6">AI Phone Call Assistant</p>
 
-      <div className="border rounded-lg p-5 mb-6 space-y-3">
-        <p>
-          <strong>Business ID:</strong> {id}
-        </p>
+        <div className="bg-white border rounded-xl p-6 mb-6 space-y-4">
+          <h2 className="text-xl font-bold">Assistant Details</h2>
 
-        <p>
-          <strong>Assistant Status:</strong>{" "}
-          {assistant.assistantStatus}
-        </p>
+          <p><strong>Business ID:</strong> {id}</p>
+          <p><strong>Assistant Status:</strong> {assistant.assistantStatus}</p>
+          <p><strong>ElevenLabs Agent ID:</strong> {assistant.elevenLabsAgentId}</p>
 
-        <p>
-          <strong>ElevenLabs Agent ID:</strong>{" "}
-          {assistant.elevenLabsAgentId}
-        </p>
+          <div>
+            <strong>Assistant Instructions:</strong>
+            <p className="mt-2 text-gray-600">
+              {assistant.assistantInstructions}
+            </p>
+          </div>
+        </div>
 
-        <div>
-          <strong>Instructions:</strong>
-          <p className="mt-1 text-gray-600">
-            {assistant.assistantInstructions}
+        <div className="bg-white border rounded-xl p-6">
+          <h2 className="text-xl font-bold mb-2">Twilio Phone Call</h2>
+
+          <p className="text-gray-500 mb-5">
+            Enter a phone number to receive a call from your AI Assistant.
           </p>
-        </div>
-      </div>
 
-      <div className="border rounded-lg p-5">
-        <h2 className="text-xl font-bold mb-2">
-          AI Voice Conversation
-        </h2>
+          <label className="block font-medium mb-2">Phone Number</label>
 
-        <p className="text-gray-500 mb-5">
-          Talk directly with your AI Assistant.
-        </p>
-
-        <div className="flex gap-3 flex-wrap">
-          <button
-            onClick={startConversation}
-            disabled={
-              starting ||
-              conversation.status === "connected"
-            }
-            className="bg-blue-600 text-white px-5 py-2 rounded-lg disabled:opacity-50"
-          >
-            {starting
-              ? "Starting..."
-              : "Start Conversation"}
-          </button>
+          <input
+            type="tel"
+            value={phoneNumber}
+            onChange={(e) => setPhoneNumber(e.target.value)}
+            placeholder="+91XXXXXXXXXX"
+            className="w-full border rounded-lg p-3 mb-4 outline-none focus:ring-2 focus:ring-blue-500"
+          />
 
           <button
-            onClick={endConversation}
-            disabled={
-              conversation.status !== "connected"
-            }
-            className="bg-red-600 text-white px-5 py-2 rounded-lg disabled:opacity-50"
+            type="button"
+            onClick={handleCall}
+            disabled={calling}
+            className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 disabled:opacity-50"
           >
-            End Conversation
+            {calling ? "Processing..." : "Call with Twilio"}
           </button>
-        </div>
 
-        <p className="mt-5">
-          <strong>Status:</strong>{" "}
-          {conversation.status}
-        </p>
+          {message && (
+            <p className="mt-4 text-green-700">{message}</p>
+          )}
 
-        {error && (
-          <div className="mt-4 p-3 bg-red-100 text-red-700 rounded-lg">
-            <strong>Error:</strong> {error}
-          </div>
-        )}
+          {error && (
+            <p className="mt-4 text-red-600">{error}</p>
+          )}
 
-        {savedMessage && (
-          <div className="mt-4 p-3 bg-green-100 text-green-700 rounded-lg">
-            {savedMessage}
-          </div>
-        )}
-
-        <div className="mt-6">
-          <h3 className="font-bold mb-2">
-            Conversation Transcript
-          </h3>
-
-          <div className="bg-gray-100 text-gray-800 rounded-lg p-4 min-h-24 whitespace-pre-wrap">
-            {transcript || "No conversation messages yet."}
+          <div className="mt-5 rounded-lg bg-yellow-50 border border-yellow-200 p-4">
+            <p className="font-semibold text-yellow-800">
+              Twilio setup pending
+            </p>
+            <p className="text-sm text-yellow-700 mt-1">
+              The button sends a request to your backend.
+              Actual phone calls still require a programmable Twilio number.
+            </p>
           </div>
         </div>
       </div>
     </div>
   );
 }
-
-export default function AIAssistantPage() {
-  return (
-    <ConversationProvider>
-      <AIAssistantContent />
-    </ConversationProvider>
-  );
-}
-
