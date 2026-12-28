@@ -86,6 +86,7 @@ export async function GET(
       success: true,
       knowledge,
     });
+
   } catch (error) {
     console.error("Get Knowledge Error:", error);
 
@@ -128,20 +129,34 @@ export async function PATCH(
 
     if (
       title !== undefined &&
-      (typeof title !== "string" || !title.trim() || title.trim().length > 150)
+      (
+        typeof title !== "string" ||
+        !title.trim() ||
+        title.trim().length > 150
+      )
     ) {
       return NextResponse.json(
-        { success: false, message: "Title is required (max 150 characters)" },
+        {
+          success: false,
+          message: "Title is required (max 150 characters)",
+        },
         { status: 400 }
       );
     }
 
     if (
       content !== undefined &&
-      (typeof content !== "string" || !content.trim() || content.trim().length > 20000)
+      (
+        typeof content !== "string" ||
+        !content.trim() ||
+        content.trim().length > 20000
+      )
     ) {
       return NextResponse.json(
-        { success: false, message: "Content is required (max 20000 characters)" },
+        {
+          success: false,
+          message: "Content is required (max 20000 characters)",
+        },
         { status: 400 }
       );
     }
@@ -180,8 +195,13 @@ export async function PATCH(
       );
     }
 
-    if (title !== undefined) knowledge.title = title.trim();
-    if (content !== undefined) knowledge.content = content.trim();
+    if (title !== undefined) {
+      knowledge.title = title.trim();
+    }
+
+    if (content !== undefined) {
+      knowledge.content = content.trim();
+    }
 
     await knowledge.save();
 
@@ -190,6 +210,7 @@ export async function PATCH(
       message: "Knowledge updated successfully",
       knowledge,
     });
+
   } catch (error) {
     console.error("Update Knowledge Error:", error);
 
@@ -229,6 +250,7 @@ export async function DELETE(
 
     await connectDB();
 
+    // Verify business ownership
     const business = await Business.findOne({
       _id: id,
       ownerId: userId,
@@ -241,29 +263,88 @@ export async function DELETE(
       );
     }
 
-    const deletedKnowledge = await KnowledgeBase.findOneAndDelete({
+    // Find knowledge
+    const knowledge = await KnowledgeBase.findOne({
       _id: knowledgeId,
       businessId: id,
       ownerId: userId,
     });
 
-    if (!deletedKnowledge) {
+    if (!knowledge) {
       return NextResponse.json(
         { success: false, message: "Knowledge not found" },
         { status: 404 }
       );
     }
 
+    // Delete from ElevenLabs
+    if (knowledge.elevenLabsDocumentId) {
+      const apiKey = process.env.ELEVENLABS_API_KEY;
+
+      if (!apiKey) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "ELEVENLABS_API_KEY is missing",
+          },
+          { status: 500 }
+        );
+      }
+
+      const elevenLabsResponse = await fetch(
+        `https://api.elevenlabs.io/v1/convai/knowledge-base/${knowledge.elevenLabsDocumentId}?force=true`,
+        {
+          method: "DELETE",
+          headers: {
+            "xi-api-key": apiKey,
+          },
+        }
+      );
+
+      if (
+        !elevenLabsResponse.ok &&
+        elevenLabsResponse.status !== 404
+      ) {
+        const errorText = await elevenLabsResponse.text();
+
+        console.error(
+          "ElevenLabs delete error:",
+          errorText
+        );
+
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Failed to delete knowledge from ElevenLabs",
+          },
+          { status: 502 }
+        );
+      }
+    }
+
+    // Delete from MongoDB
+    await KnowledgeBase.deleteOne({
+      _id: knowledgeId,
+      businessId: id,
+      ownerId: userId,
+    });
+
     return NextResponse.json({
       success: true,
       message: "Knowledge deleted successfully",
     });
+
   } catch (error) {
     console.error("Delete Knowledge Error:", error);
 
     return NextResponse.json(
-      { success: false, message: "Server error" },
+      {
+        success: false,
+        message: "Failed to delete knowledge",
+      },
       { status: 500 }
     );
   }
 }
+
+

@@ -132,3 +132,56 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+// DELETE: Delete a business owned by logged-in user
+export async function DELETE(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const userId = await getUserId();
+
+    if (!userId) {
+      return NextResponse.json(
+        { success: false, message: "Please login first." },
+        { status: 401 }
+      );
+    }
+
+    const { id } = await params;
+
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid business ID." },
+        { status: 400 }
+      );
+    }
+
+    await connectDB();
+
+    const business = await Business.findOneAndDelete({
+      _id: id,
+      ownerId: userId,
+    });
+
+    if (!business) {
+      return NextResponse.json(
+        { success: false, message: "Business not found." },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Business deleted successfully.",
+    });
+  } catch (error) {
+    console.error("Delete business error:", error);
+
+    return NextResponse.json(
+      { success: false, message: "Failed to delete business." },
+      { status: 500 }
+    );
+  }
+}
+
